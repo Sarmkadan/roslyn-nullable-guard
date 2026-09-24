@@ -1,0 +1,17 @@
+## .NET
+bin/
+obj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.idea/
+*.swp
+TestResults/
+*.nupkg
+*.snupkg
+artifacts/
+BenchmarkDotNet.Artifacts/
+launchSettings.json
+.DS_Store

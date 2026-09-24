@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/" />
+  <Folder Name="/src/roslyn-nullable-guard/">
+    <Project Path="src/roslyn-nullable-guard/RoslynNullableGuard.csproj" />
+  </Folder>
+  <Folder Name="/tests/" />
+  <Folder Name="/tests/roslyn-nullable-guard.Tests/">
+    <Project Path="tests/roslyn-nullable-guard.Tests/RoslynNullableGuard.Tests.csproj" />
+  </Folder>
+</Solution>

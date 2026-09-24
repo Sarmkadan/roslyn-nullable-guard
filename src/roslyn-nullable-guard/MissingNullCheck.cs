@@ -1,0 +1,52 @@
+using Microsoft.CodeAnalysis;
+
+namespace RoslynNullableGuard;
+
+/// <summary>
+/// Describes one site where a possibly-null expression is used without a guard.
+/// </summary>
+public sealed class MissingNullCheck
+{
+    /// <summary>
+    /// Initializes a new instance of the <see cref="MissingNullCheck"/> class.
+    /// </summary>
+    /// <param name="expression">The expression whose value may be <see langword="null"/>.</param>
+    /// <param name="symbol">Symbol the expression resolves to, if any.</param>
+    /// <param name="kind">How the value is consumed at this site.</param>
+    public MissingNullCheck(SyntaxNode expression, ISymbol? symbol, NullCheckKind kind)
+    {
+        Expression = expression;
+        Symbol = symbol;
+        Kind = kind;
+    }
+
+    /// <summary>Gets the expression that may evaluate to <see langword="null"/>.</summary>
+    public SyntaxNode Expression { get; }
+
+    /// <summary>Gets the symbol behind <see cref="Expression"/>, or <see langword="null"/> when unresolved.</summary>
+    public ISymbol? Symbol { get; }
+
+    /// <summary>Gets the way the value is consumed.</summary>
+    public NullCheckKind Kind { get; }
+
+    /// <summary>Gets the source location of <see cref="Expression"/>.</summary>
+    public Location Location => Expression.GetLocation();
+}
+
+/// <summary>
+/// Classifies how a possibly-null value is consumed.
+/// </summary>
+public enum NullCheckKind
+{
+    /// <summary>Member access or invocation on the value (<c>x.Foo</c>, <c>x()</c>).</summary>
+    Dereference,
+
+    /// <summary>Value passed to a parameter declared as non-nullable.</summary>
+    NonNullableArgument,
+
+    /// <summary>Value assigned to a non-nullable field, property or local.</summary>
+    NonNullableAssignment,
+
+    /// <summary>Value returned from a method declared with a non-nullable return type.</summary>
+    NonNullableReturn,
+}
