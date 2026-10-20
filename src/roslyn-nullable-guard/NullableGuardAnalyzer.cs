@@ -1,6 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Threading;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace RoslynNullableGuard;
@@ -65,12 +69,167 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
     }
 
     /// <inheritdoc />
-    public System.Collections.Generic.IEnumerable<MissingNullCheck> Locate(
+    public IEnumerable<MissingNullCheck> Locate(
         SyntaxNode root,
         SemanticModel semanticModel,
-        System.Threading.CancellationToken cancellationToken)
+        CancellationToken cancellationToken)
     {
-        throw new NotImplementedException();
+        return LocateAssignments(root, semanticModel, cancellationToken);
+    }
+
+    /// <summary>
+    /// Finds assignments where a maybe-null value flows into a non-nullable target
+    /// (local, field, or property) without a null check.
+    /// </summary>
+    private static IEnumerable<MissingNullCheck> LocateAssignments(
+        SyntaxNode root,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        foreach (var node in root.DescendantNodes())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            switch (node)
+            {
+                // Simple assignment: target = rhs
+                case AssignmentExpressionSyntax assignment
+                    when assignment.IsKind(SyntaxKind.SimpleAssignmentExpression):
+                {
+                    var rhs = assignment.Right;
+                    if (IsNullLiteral(rhs))
+                    {
+                        break;
+                    }
+
+                    var targetSymbol = GetAssignmentTargetSymbol(semanticModel, assignment.Left);
+                    if (targetSymbol == null)
+                    {
+                        break;
+                    }
+
+                    if (!IsNonNullableReferenceType(targetSymbol))
+                    {
+                        break;
+                    }
+
+                    var rhsTypeInfo = semanticModel.GetTypeInfo(rhs, cancellationToken);
+                    if (rhsTypeInfo.Nullability.FlowState == NullableFlowState.MaybeNull)
+                    {
+                        yield return new MissingNullCheck(rhs, targetSymbol, NullCheckKind.NonNullableAssignment);
+                    }
+
+                    break;
+                }
+
+                // Variable declarator with initializer: Type x = rhs (not var)
+                case VariableDeclaratorSyntax declarator
+                    when declarator.Initializer is EqualsValueClauseSyntax equalsClause:
+                {
+                    // Skip var declarations - only explicit types
+                    if (declarator.Parent is VariableDeclarationSyntax declaration
+                        && declaration.Type.IsVar)
+                    {
+                        break;
+                    }
+
+                    var rhs = equalsClause.Value;
+                    if (IsNullLiteral(rhs))
+                    {
+                        break;
+                    }
+
+                    var targetSymbol = semanticModel.GetDeclaredSymbol(declarator, cancellationToken);
+                    if (targetSymbol == null)
+                    {
+                        break;
+                    }
+
+                    if (!IsNonNullableReferenceType(targetSymbol))
+                    {
+                        break;
+                    }
+
+                    var rhsTypeInfo = semanticModel.GetTypeInfo(rhs, cancellationToken);
+                    if (rhsTypeInfo.Nullability.FlowState == NullableFlowState.MaybeNull)
+                    {
+                        yield return new MissingNullCheck(rhs, targetSymbol, NullCheckKind.NonNullableAssignment);
+                    }
+
+                    break;
+                }
+
+                // Property with initializer: public string Foo { get; } = rhs;
+                case PropertyDeclarationSyntax property
+                    when property.Initializer is EqualsValueClauseSyntax propEqualsClause:
+                {
+                    var rhs = propEqualsClause.Value;
+                    if (IsNullLiteral(rhs))
+                    {
+                        break;
+                    }
+
+                    var targetSymbol = semanticModel.GetDeclaredSymbol(property, cancellationToken);
+                    if (targetSymbol == null)
+                    {
+                        break;
+                    }
+
+                    if (!IsNonNullableReferenceType(targetSymbol))
+                    {
+                        break;
+                    }
+
+                    var rhsTypeInfo = semanticModel.GetTypeInfo(rhs, cancellationToken);
+                    if (rhsTypeInfo.Nullability.FlowState == NullableFlowState.MaybeNull)
+                    {
+                        yield return new MissingNullCheck(rhs, targetSymbol, NullCheckKind.NonNullableAssignment);
+                    }
+
+                    break;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Returns true if the expression is a <c>null</c> literal (compiler already reports CS8625).
+    /// </summary>
+    private static bool IsNullLiteral(ExpressionSyntax expression)
+    {
+        return expression.IsKind(SyntaxKind.NullLiteralExpression);
+    }
+
+    /// <summary>
+    /// Resolves the symbol for the left-hand side of an assignment expression.
+    /// </summary>
+    private static ISymbol? GetAssignmentTargetSymbol(SemanticModel model, ExpressionSyntax target)
+    {
+        var symbolInfo = model.GetSymbolInfo(target);
+        return symbolInfo.Symbol;
+    }
+
+    /// <summary>
+    /// Checks whether the symbol's type is a reference type annotated as non-nullable.
+    /// </summary>
+    private static bool IsNonNullableReferenceType(ISymbol symbol)
+    {
+        ITypeSymbol? type = symbol switch
+        {
+            ILocalSymbol local => local.Type,
+            IFieldSymbol field => field.Type,
+            IPropertySymbol prop => prop.Type,
+            _ => null,
+        };
+
+        if (type == null)
+        {
+            return false;
+        }
+
+        // Must be a reference type with NotAnnotated nullable annotation
+        return type.IsReferenceType
+               && type.NullableAnnotation == NullableAnnotation.NotAnnotated;
     }
 
     private void AnalyzeSemanticModel(SemanticModelAnalysisContext context)
