@@ -49,6 +49,44 @@ public sealed class NullableGuardOptions
     {
         throw new System.NotImplementedException();
     }
+
+    /// <summary>
+    /// Parses a severity name as used by <see cref="SeverityKey"/>. Matching is case-insensitive
+    /// and ignores surrounding whitespace. <c>suggestion</c> is an alias for <c>info</c>, and
+    /// <c>silent</c> is an alias for <c>hidden</c>.
+    /// </summary>
+    /// <param name="value">Raw configuration value; may be <c>null</c> or empty.</param>
+    /// <param name="severity">
+    /// The parsed severity when the value is recognized; otherwise <see cref="DiagnosticSeverity.Error"/>.
+    /// </param>
+    /// <returns><c>true</c> if the value was recognized; otherwise <c>false</c>.</returns>
+    public static bool TryParseSeverity(string? value, out DiagnosticSeverity severity)
+    {
+        switch (value?.Trim().ToLowerInvariant())
+        {
+            case "error":
+                severity = DiagnosticSeverity.Error;
+                return true;
+
+            case "warning":
+                severity = DiagnosticSeverity.Warning;
+                return true;
+
+            case "info":
+            case "suggestion":
+                severity = DiagnosticSeverity.Info;
+                return true;
+
+            case "hidden":
+            case "silent":
+                severity = DiagnosticSeverity.Hidden;
+                return true;
+
+            default:
+                severity = DiagnosticSeverity.Error;
+                return false;
+        }
+    }
 }
 
 /// <summary>
