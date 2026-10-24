@@ -1,0 +1,326 @@
+using System.Threading;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+namespace RoslynNullableGuard;
+
+/// <summary>
+/// Syntax and symbol helpers shared by <see cref="NullableGuardAnalyzer"/> and
+/// <see cref="NullCheckCodeFixProvider"/> to decide whether a possibly-null expression
+/// is already guarded by a preceding check.
+/// </summary>
+internal static class NullCheckSyntaxHelper
+{
+    /// <summary>
+    /// Returns true when <paramref name="expression"/> is guarded by a null check that precedes it
+    /// in the same block or in an enclosing block. Recognised guards on the same symbol:
+    /// <list type="bullet">
+    /// <item><c>if (x is null) return/throw/continue/break;</c> (also <c>== null</c>, and <c>||</c> operands)</item>
+    /// <item><c>ArgumentNullException.ThrowIfNull(x);</c></item>
+    /// <item><c>x ??= ...;</c></item>
+    /// <item><c>if (x is not null) { ... }</c> or <c>if (x != null) { ... }</c> with the expression inside the block (also <c>&amp;&amp;</c> operands)</item>
+    /// </list>
+    /// Symbols are compared with <see cref="SymbolEqualityComparer.Default"/>. This is a syntactic
+    /// heuristic: it does not track reassignment between the guard and the expression.
+    /// </summary>
+    /// <param name="expression">The possibly-null expression being used.</param>
+    /// <param name="model">Semantic model for the tree containing <paramref name="expression"/>.</param>
+    /// <param name="ct">Token used to abort the scan.</param>
+    /// <returns><see langword="true"/> if a guard is found; otherwise <see langword="false"/>.</returns>
+    internal static bool IsGuardedInEnclosingBlock(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
+    {
+        SyntaxNode child = expression;
+        SyntaxNode? node = expression.Parent;
+        while (node != null)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            if (node is BlockSyntax block && IsGuardedByPrecedingStatement(block, expression, model, ct))
+            {
+                return true;
+            }
+
+            if (node is IfStatementSyntax ifStatement
+                && ifStatement.Statement == child
+                && ImpliesNonNull(ifStatement.Condition, whenTrue: true, expression, model, ct))
+            {
+                return true;
+            }
+
+            child = node;
+            node = node.Parent;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Returns the nearest statement enclosing <paramref name="node"/>, starting with <paramref name="node"/> itself.
+    /// Returns <see langword="null"/> when the node sits in an expression-bodied member (<c>=&gt; expr</c>)
+    /// before any statement is reached.
+    /// </summary>
+    /// <param name="node">The node to start from.</param>
+    /// <returns>The containing statement, or <see langword="null"/>.</returns>
+    internal static StatementSyntax? GetContainingStatement(SyntaxNode node)
+    {
+        for (SyntaxNode? current = node; current != null; current = current.Parent)
+        {
+            if (current is StatementSyntax statement)
+            {
+                return statement;
+            }
+
+            if (current is ArrowExpressionClauseSyntax)
+            {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Resolves the symbol behind an identifier or a simple member access.
+    /// </summary>
+    /// <param name="expression">The expression to resolve.</param>
+    /// <param name="model">Semantic model for the tree containing <paramref name="expression"/>.</param>
+    /// <param name="ct">Token used to abort the lookup.</param>
+    /// <returns>
+    /// The <see cref="ILocalSymbol"/>, <see cref="IParameterSymbol"/>, <see cref="IFieldSymbol"/>
+    /// or <see cref="IPropertySymbol"/> the expression binds to; otherwise <see langword="null"/>.
+    /// </returns>
+    internal static ISymbol? GetLocalOrParameterSymbol(ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
+    {
+        if (expression is not (IdentifierNameSyntax or MemberAccessExpressionSyntax))
+        {
+            return null;
+        }
+
+        var symbol = model.GetSymbolInfo(expression, ct).Symbol;
+        return symbol is ILocalSymbol or IParameterSymbol or IFieldSymbol or IPropertySymbol
+            ? symbol
+            : null;
+    }
+
+    /// <summary>
+    /// Checks the statements of <paramref name="block"/> that end before <paramref name="expression"/>.
+    /// </summary>
+    private static bool IsGuardedByPrecedingStatement(BlockSyntax block, ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
+    {
+        foreach (var statement in block.Statements)
+        {
+            if (statement.Span.End > expression.SpanStart)
+            {
+                break;
+            }
+
+            if (IsGuardStatement(statement, expression, model, ct))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Returns true if <paramref name="statement"/> makes <paramref name="target"/> non-null for the code that follows it.
+    /// </summary>
+    private static bool IsGuardStatement(StatementSyntax statement, ExpressionSyntax target, SemanticModel model, CancellationToken ct)
+    {
+        switch (statement)
+        {
+            case IfStatementSyntax ifStatement:
+                return ImpliesNonNull(ifStatement.Condition, whenTrue: false, target, model, ct)
+                    && IsExit(ifStatement.Statement);
+
+            case ExpressionStatementSyntax expressionStatement:
+                if (expressionStatement.Expression is AssignmentExpressionSyntax assignment)
+                {
+                    return assignment.IsKind(SyntaxKind.CoalesceAssignmentExpression)
+                        && IsSameReference(assignment.Left, target, model, ct);
+                }
+
+                return expressionStatement.Expression is InvocationExpressionSyntax invocation
+                    && IsThrowIfNull(invocation, model, ct)
+                    && invocation.ArgumentList.Arguments.Count > 0
+                    && IsSameReference(invocation.ArgumentList.Arguments[0].Expression, target, model, ct);
+
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Returns true if <paramref name="statement"/> is a jump (<c>return</c>, <c>throw</c>, <c>continue</c>, <c>break</c>)
+    /// or a block whose last statement is one.
+    /// </summary>
+    private static bool IsExit(StatementSyntax statement)
+    {
+        if (statement is BlockSyntax block)
+        {
+            return block.Statements.Count > 0
+                && IsJump(block.Statements[block.Statements.Count - 1]);
+        }
+
+        return IsJump(statement);
+    }
+
+    private static bool IsJump(StatementSyntax statement)
+    {
+        return statement is ReturnStatementSyntax
+            or ThrowStatementSyntax
+            or ContinueStatementSyntax
+            or BreakStatementSyntax;
+    }
+
+    /// <summary>
+    /// Returns true if <paramref name="invocation"/> calls <c>System.ArgumentNullException.ThrowIfNull</c>.
+    /// </summary>
+    private static bool IsThrowIfNull(InvocationExpressionSyntax invocation, SemanticModel model, CancellationToken ct)
+    {
+        return model.GetSymbolInfo(invocation, ct).Symbol is IMethodSymbol method
+            && method.Name == "ThrowIfNull"
+            && method.ContainingType?.ToDisplayString() == "System.ArgumentNullException";
+    }
+
+    /// <summary>
+    /// Returns true if <paramref name="condition"/> evaluates to <paramref name="whenTrue"/> only when
+    /// <paramref name="target"/> is non-null. For <c>whenTrue</c> that means <c>x is not null</c> / <c>x != null</c>
+    /// (reached through <c>&amp;&amp;</c>); for <c>!whenTrue</c> it means <c>x is null</c> / <c>x == null</c>
+    /// (reached through <c>||</c>), so the failing branch of <c>if (x is null || ...)</c> proves non-null.
+    /// </summary>
+    private static bool ImpliesNonNull(ExpressionSyntax condition, bool whenTrue, ExpressionSyntax target, SemanticModel model, CancellationToken ct)
+    {
+        condition = Unwrap(condition);
+
+        if (whenTrue
+                ? IsNotNullTest(condition, target, model, ct)
+                : IsNullTest(condition, target, model, ct))
+        {
+            return true;
+        }
+
+        if (condition is not BinaryExpressionSyntax binary)
+        {
+            return false;
+        }
+
+        var connective = whenTrue ? SyntaxKind.LogicalAndExpression : SyntaxKind.LogicalOrExpression;
+        return binary.IsKind(connective)
+            && (ImpliesNonNull(binary.Left, whenTrue, target, model, ct)
+                || ImpliesNonNull(binary.Right, whenTrue, target, model, ct));
+    }
+
+    /// <summary>
+    /// Matches <c>target is null</c> or <c>target == null</c> (either operand order).
+    /// </summary>
+    private static bool IsNullTest(ExpressionSyntax condition, ExpressionSyntax target, SemanticModel model, CancellationToken ct)
+    {
+        if (condition is IsPatternExpressionSyntax isPattern)
+        {
+            return isPattern.Pattern is ConstantPatternSyntax constant
+                && IsNullLiteral(constant.Expression)
+                && IsSameReference(isPattern.Expression, target, model, ct);
+        }
+
+        return condition is BinaryExpressionSyntax binary
+            && binary.IsKind(SyntaxKind.EqualsExpression)
+            && IsNullComparison(binary, target, model, ct);
+    }
+
+    /// <summary>
+    /// Matches <c>target is not null</c> or <c>target != null</c> (either operand order).
+    /// </summary>
+    private static bool IsNotNullTest(ExpressionSyntax condition, ExpressionSyntax target, SemanticModel model, CancellationToken ct)
+    {
+        if (condition is IsPatternExpressionSyntax isPattern)
+        {
+            return isPattern.Pattern is UnaryPatternSyntax notPattern
+                && notPattern.IsKind(SyntaxKind.NotPattern)
+                && notPattern.Pattern is ConstantPatternSyntax constant
+                && IsNullLiteral(constant.Expression)
+                && IsSameReference(isPattern.Expression, target, model, ct);
+        }
+
+        return condition is BinaryExpressionSyntax binary
+            && binary.IsKind(SyntaxKind.NotEqualsExpression)
+            && IsNullComparison(binary, target, model, ct);
+    }
+
+    /// <summary>
+    /// Returns true if one operand of <paramref name="binary"/> is the <c>null</c> literal and the other is <paramref name="target"/>.
+    /// </summary>
+    private static bool IsNullComparison(BinaryExpressionSyntax binary, ExpressionSyntax target, SemanticModel model, CancellationToken ct)
+    {
+        if (IsNullLiteral(binary.Right))
+        {
+            return IsSameReference(binary.Left, target, model, ct);
+        }
+
+        return IsNullLiteral(binary.Left)
+            && IsSameReference(binary.Right, target, model, ct);
+    }
+
+    private static bool IsNullLiteral(ExpressionSyntax expression)
+    {
+        return expression is LiteralExpressionSyntax literal
+            && literal.IsKind(SyntaxKind.NullLiteralExpression);
+    }
+
+    /// <summary>
+    /// Returns true when both expressions resolve to the same local, parameter, field or property
+    /// and, for member accesses, the receivers refer to the same instance (or both have no instance receiver).
+    /// </summary>
+    private static bool IsSameReference(ExpressionSyntax left, ExpressionSyntax right, SemanticModel model, CancellationToken ct)
+    {
+        var leftSymbol = GetLocalOrParameterSymbol(left, model, ct);
+        var rightSymbol = GetLocalOrParameterSymbol(right, model, ct);
+        if (leftSymbol == null
+            || rightSymbol == null
+            || !SymbolEqualityComparer.Default.Equals(leftSymbol, rightSymbol))
+        {
+            return false;
+        }
+
+        var leftReceiver = GetReceiver(left);
+        var rightReceiver = GetReceiver(right);
+        if (IsInstanceless(leftReceiver, model, ct) || IsInstanceless(rightReceiver, model, ct))
+        {
+            return IsInstanceless(leftReceiver, model, ct) && IsInstanceless(rightReceiver, model, ct);
+        }
+
+        return leftReceiver != null
+            && rightReceiver != null
+            && IsSameReference(leftReceiver, rightReceiver, model, ct);
+    }
+
+    /// <summary>
+    /// Returns the receiver of a member access, or <see langword="null"/> for a bare identifier.
+    /// </summary>
+    private static ExpressionSyntax? GetReceiver(ExpressionSyntax expression)
+    {
+        return expression is MemberAccessExpressionSyntax memberAccess ? memberAccess.Expression : null;
+    }
+
+    /// <summary>
+    /// Returns true when a receiver does not name an instance: none (implicit <c>this</c>), <c>this</c>, <c>base</c>, or a type.
+    /// </summary>
+    private static bool IsInstanceless(ExpressionSyntax? receiver, SemanticModel model, CancellationToken ct)
+    {
+        return receiver is null
+            || receiver is ThisExpressionSyntax or BaseExpressionSyntax
+            || model.GetSymbolInfo(receiver, ct).Symbol is ITypeSymbol;
+    }
+
+    private static ExpressionSyntax Unwrap(ExpressionSyntax expression)
+    {
+        while (expression is ParenthesizedExpressionSyntax parenthesized)
+        {
+            expression = parenthesized.Expression;
+        }
+
+        return expression;
+    }
+}
