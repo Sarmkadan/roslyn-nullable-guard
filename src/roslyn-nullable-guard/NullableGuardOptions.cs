@@ -51,7 +51,56 @@ public sealed class NullableGuardOptions
     /// <param name="tree">Syntax tree whose options are requested.</param>
     public static NullableGuardOptions FromAnalyzerConfig(AnalyzerConfigOptionsProvider provider, SyntaxTree tree)
     {
-        throw new System.NotImplementedException();
+        return FromAnalyzerConfig(provider.GetOptions(tree));
+    }
+
+    /// <summary>
+    /// Reads options from an already-resolved set of analyzer config options, falling back to
+    /// <see cref="Default"/> for missing or unparseable values.
+    /// </summary>
+    /// <param name="options">Analyzer config options for a syntax tree.</param>
+    /// <returns>A new option set; never <c>null</c>.</returns>
+    public static NullableGuardOptions FromAnalyzerConfig(AnalyzerConfigOptions options)
+    {
+        var severity = Default.Severity;
+        if (options.TryGetValue(SeverityKey, out var rawSeverity) && TryParseSeverity(rawSeverity, out var parsedSeverity))
+        {
+            severity = parsedSeverity;
+        }
+
+        var upgradeIds = Default.UpgradeIds;
+        if (options.TryGetValue(UpgradeIdsKey, out var rawUpgradeIds))
+        {
+            upgradeIds = ParseUpgradeIds(rawUpgradeIds);
+        }
+
+        var fixStyle = Default.FixStyle;
+        if (options.TryGetValue(FixStyleKey, out var rawFixStyle) && TryParseFixStyle(rawFixStyle, out var parsedFixStyle))
+        {
+            fixStyle = parsedFixStyle;
+        }
+
+        var includeGenerated = Default.IncludeGeneratedCode;
+        if (options.TryGetValue(IncludeGeneratedKey, out var rawIncludeGenerated))
+        {
+            var trimmed = rawIncludeGenerated?.Trim();
+            if (string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase))
+            {
+                includeGenerated = true;
+            }
+            else if (string.Equals(trimmed, "false", StringComparison.OrdinalIgnoreCase))
+            {
+                includeGenerated = false;
+            }
+        }
+
+        return new NullableGuardOptions
+        {
+            Severity = severity,
+            UpgradeIds = upgradeIds,
+            FixStyle = fixStyle,
+            IncludeGeneratedCode = includeGenerated,
+        };
     }
 
     /// <summary>
