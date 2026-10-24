@@ -138,7 +138,86 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
         SemanticModel semanticModel,
         CancellationToken cancellationToken)
     {
-        return LocateAssignments(root, semanticModel, cancellationToken);
+        foreach (var site in LocateDereferences(root, semanticModel, cancellationToken))
+        {
+            yield return site;
+        }
+
+        // TODO: NullCheckKind.NonNullableArgument - maybe-null values passed to non-nullable parameters.
+        // TODO: NullCheckKind.NonNullableReturn - maybe-null values returned from non-nullable return types.
+
+        foreach (var site in LocateAssignments(root, semanticModel, cancellationToken))
+        {
+            yield return site;
+        }
+    }
+
+    /// <summary>
+    /// Finds member accesses, element accesses and invocations whose receiver may be null
+    /// and is not guarded by a preceding check.
+    /// </summary>
+    private static IEnumerable<MissingNullCheck> LocateDereferences(
+        SyntaxNode root,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        foreach (var node in root.DescendantNodes())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            ExpressionSyntax? receiver = node switch
+            {
+                // Only simple access: x?.Foo is null-safe by design.
+                MemberAccessExpressionSyntax memberAccess
+                    when memberAccess.IsKind(SyntaxKind.SimpleMemberAccessExpression) => memberAccess.Expression,
+                ElementAccessExpressionSyntax elementAccess => elementAccess.Expression,
+
+                // x.Foo() is already covered by the member access case, so only a bare call x() is new here.
+                InvocationExpressionSyntax { Expression: IdentifierNameSyntax identifier } => identifier,
+                _ => null,
+            };
+
+            if (receiver == null)
+            {
+                continue;
+            }
+
+            if (!IsPossiblyNullReferenceType(receiver, semanticModel, cancellationToken))
+            {
+                continue;
+            }
+
+            if (NullCheckSyntaxHelper.IsGuardedInEnclosingBlock(receiver, semanticModel, cancellationToken))
+            {
+                continue;
+            }
+
+            var symbol = semanticModel.GetSymbolInfo(receiver, cancellationToken).Symbol;
+            yield return new MissingNullCheck(receiver, symbol, NullCheckKind.Dereference);
+        }
+    }
+
+    /// <summary>
+    /// Returns true if <paramref name="receiver"/> is a reference type whose flow state is maybe-null,
+    /// in a region where nullable annotations are enabled.
+    /// </summary>
+    private static bool IsPossiblyNullReferenceType(ExpressionSyntax receiver, SemanticModel semanticModel, CancellationToken cancellationToken)
+    {
+        // #nullable disable: the compiler does not track nullability here, so there is nothing to report.
+        if ((semanticModel.GetNullableContext(receiver.SpanStart) & NullableContext.AnnotationsEnabled) == 0)
+        {
+            return false;
+        }
+
+        var typeInfo = semanticModel.GetTypeInfo(receiver, cancellationToken);
+
+        // Value types (including Nullable<T>) are skipped: the compiler already reports those.
+        if (typeInfo.Type is not { IsReferenceType: true })
+        {
+            return false;
+        }
+
+        return typeInfo.Nullability.FlowState == NullableFlowState.MaybeNull;
     }
 
     /// <summary>
