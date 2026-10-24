@@ -129,6 +129,70 @@ public sealed class NullableGuardOptions
                 return false;
         }
     }
+
+    /// <summary>
+    /// Parses a fix style token as used by <see cref="FixStyleKey"/>. Matching is case-insensitive
+    /// and ignores surrounding whitespace. <c>guard</c> and <c>guardclause</c> are aliases for
+    /// <c>guard_clause</c>; <c>nullconditional</c> and <c>elvis</c> are aliases for
+    /// <c>null_conditional</c>.
+    /// </summary>
+    /// <param name="value">Raw configuration value; may be <c>null</c> or empty.</param>
+    /// <param name="style">
+    /// The parsed style when the value is recognized; otherwise <see cref="NullCheckFixStyle.Throw"/>.
+    /// </param>
+    /// <returns><c>true</c> if the value was recognized; otherwise <c>false</c>.</returns>
+    public static bool TryParseFixStyle(string? value, out NullCheckFixStyle style)
+    {
+        switch (value?.Trim().ToLowerInvariant())
+        {
+            case "throw":
+                style = NullCheckFixStyle.Throw;
+                return true;
+
+            case "guard_clause":
+            case "guard":
+            case "guardclause":
+                style = NullCheckFixStyle.GuardClause;
+                return true;
+
+            case "null_conditional":
+            case "nullconditional":
+            case "elvis":
+                style = NullCheckFixStyle.NullConditional;
+                return true;
+
+            default:
+                style = NullCheckFixStyle.Throw;
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Returns the canonical <c>.editorconfig</c> token for a fix style, as stored under
+    /// <see cref="FixStyleKey"/>. The result is always accepted by <see cref="TryParseFixStyle"/>.
+    /// </summary>
+    /// <param name="style">The fix style to serialize.</param>
+    /// <returns><c>throw</c>, <c>guard_clause</c>, or <c>null_conditional</c>.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="style"/> is not a defined <see cref="NullCheckFixStyle"/> value.
+    /// </exception>
+    public static string ToConfigValue(NullCheckFixStyle style)
+    {
+        switch (style)
+        {
+            case NullCheckFixStyle.Throw:
+                return "throw";
+
+            case NullCheckFixStyle.GuardClause:
+                return "guard_clause";
+
+            case NullCheckFixStyle.NullConditional:
+                return "null_conditional";
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(style), style, "Unknown fix style.");
+        }
+    }
 }
 
 /// <summary>
