@@ -143,7 +143,11 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
             yield return site;
         }
 
-        // TODO: NullCheckKind.NonNullableArgument - maybe-null values passed to non-nullable parameters.
+        foreach (var site in LocateArguments(root, semanticModel, cancellationToken))
+        {
+            yield return site;
+        }
+
         // TODO: NullCheckKind.NonNullableReturn - maybe-null values returned from non-nullable return types.
 
         foreach (var site in LocateAssignments(root, semanticModel, cancellationToken))
@@ -195,6 +199,139 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
             var symbol = semanticModel.GetSymbolInfo(receiver, cancellationToken).Symbol;
             yield return new MissingNullCheck(receiver, symbol, NullCheckKind.Dereference);
         }
+    }
+
+    /// <summary>
+    /// Finds arguments of invocations and object creations where a maybe-null value is passed to a
+    /// non-nullable reference parameter without a null check.
+    /// </summary>
+    private static IEnumerable<MissingNullCheck> LocateArguments(
+        SyntaxNode root,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        foreach (var node in root.DescendantNodes())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (node is not ArgumentSyntax argument
+                || argument.Parent is not ArgumentListSyntax { Parent: InvocationExpressionSyntax or ObjectCreationExpressionSyntax } argumentList)
+            {
+                continue;
+            }
+
+            // out/ref arguments write to the variable instead of reading a value from it.
+            if (argument.RefKindKeyword.IsKind(SyntaxKind.OutKeyword)
+                || argument.RefKindKeyword.IsKind(SyntaxKind.RefKeyword))
+            {
+                continue;
+            }
+
+            if (IsNullLiteral(argument.Expression))
+            {
+                continue;
+            }
+
+            var method = GetInvokedMethod(argumentList.Parent, semanticModel, cancellationToken);
+            if (method == null)
+            {
+                continue;
+            }
+
+            var parameter = FindParameter(method, argumentList, argument);
+            if (parameter == null || parameter.RefKind is RefKind.Ref or RefKind.Out)
+            {
+                continue;
+            }
+
+            var argumentType = semanticModel.GetTypeInfo(argument.Expression, cancellationToken).Type;
+            var targetType = GetTargetType(parameter, argumentType);
+
+            // Oblivious (unannotated) parameters have a None annotation and are skipped by this check.
+            if (!targetType.IsReferenceType || targetType.NullableAnnotation != NullableAnnotation.NotAnnotated)
+            {
+                continue;
+            }
+
+            if (!IsPossiblyNullReferenceType(argument.Expression, semanticModel, cancellationToken))
+            {
+                continue;
+            }
+
+            if (NullCheckSyntaxHelper.IsGuardedInEnclosingBlock(argument.Expression, semanticModel, cancellationToken))
+            {
+                continue;
+            }
+
+            yield return new MissingNullCheck(argument.Expression, parameter, NullCheckKind.NonNullableArgument);
+        }
+    }
+
+    /// <summary>
+    /// Resolves the method or constructor invoked by an invocation or object creation expression.
+    /// </summary>
+    private static IMethodSymbol? GetInvokedMethod(SyntaxNode? invocation, SemanticModel semanticModel, CancellationToken cancellationToken)
+    {
+        ISymbol? symbol = invocation switch
+        {
+            InvocationExpressionSyntax invocationExpression => semanticModel.GetSymbolInfo(invocationExpression, cancellationToken).Symbol,
+            ObjectCreationExpressionSyntax creation => semanticModel.GetSymbolInfo(creation, cancellationToken).Symbol,
+            _ => null,
+        };
+
+        return symbol as IMethodSymbol;
+    }
+
+    /// <summary>
+    /// Maps an argument to the parameter it binds to: by name for named arguments, by position otherwise,
+    /// and to the trailing <c>params</c> parameter for any position past the declared parameters.
+    /// </summary>
+    private static IParameterSymbol? FindParameter(IMethodSymbol method, ArgumentListSyntax argumentList, ArgumentSyntax argument)
+    {
+        var parameters = method.Parameters;
+        if (parameters.IsEmpty)
+        {
+            return null;
+        }
+
+        if (argument.NameColon is { } nameColon)
+        {
+            var name = nameColon.Name.Identifier.ValueText;
+            foreach (var parameter in parameters)
+            {
+                if (parameter.Name == name)
+                {
+                    return parameter;
+                }
+            }
+
+            return null;
+        }
+
+        var index = argumentList.Arguments.IndexOf(argument);
+        if (index < parameters.Length)
+        {
+            return parameters[index];
+        }
+
+        var last = parameters[parameters.Length - 1];
+        return last.IsParams ? last : null;
+    }
+
+    /// <summary>
+    /// Returns the type an argument is checked against: the parameter type, or the element type when the
+    /// argument is one of the expanded <c>params</c> elements rather than the array itself.
+    /// </summary>
+    private static ITypeSymbol GetTargetType(IParameterSymbol parameter, ITypeSymbol? argumentType)
+    {
+        if (parameter.IsParams
+            && parameter.Type is IArrayTypeSymbol arrayType
+            && argumentType is not IArrayTypeSymbol)
+        {
+            return arrayType.ElementType;
+        }
+
+        return parameter.Type;
     }
 
     /// <summary>
