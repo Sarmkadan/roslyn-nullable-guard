@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -18,6 +19,9 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
 {
     /// <summary>Diagnostic id for an upgraded compiler nullable warning.</summary>
     public const string UpgradedWarningId = "NG0001";
+
+    /// <summary>Property key on an upgraded diagnostic holding the original compiler warning id.</summary>
+    public const string OriginalIdProperty = "OriginalId";
 
     /// <summary>Diagnostic id for a missing null check the fixer can insert.</summary>
     public const string MissingNullCheckId = "NG0002";
@@ -116,7 +120,16 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
     /// <inheritdoc />
     public Diagnostic Upgrade(Diagnostic source, NullableGuardOptions options)
     {
-        throw new NotImplementedException();
+        var properties = ImmutableDictionary<string, string?>.Empty
+            .Add(OriginalIdProperty, source.Id);
+
+        return Diagnostic.Create(
+            UpgradedWarningRule,
+            source.Location,
+            options.Severity,
+            source.AdditionalLocations,
+            properties,
+            $"{source.Id}: {source.GetMessage(CultureInfo.InvariantCulture)}");
     }
 
     /// <inheritdoc />
