@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Immutable;
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 
@@ -21,6 +23,8 @@ public sealed class NullableGuardOptions
 
     /// <summary>Key: <c>nullable_guard.include_generated</c> (true | false).</summary>
     public const string IncludeGeneratedKey = "nullable_guard.include_generated";
+
+    private static readonly Regex UpgradeIdPattern = new Regex("^CS86[0-9]{2}$", RegexOptions.CultureInvariant);
 
     /// <summary>Gets the default option set.</summary>
     public static NullableGuardOptions Default { get; } = new NullableGuardOptions();
@@ -48,6 +52,44 @@ public sealed class NullableGuardOptions
     public static NullableGuardOptions FromAnalyzerConfig(AnalyzerConfigOptionsProvider provider, SyntaxTree tree)
     {
         throw new System.NotImplementedException();
+    }
+
+    /// <summary>
+    /// Parses the raw <see cref="UpgradeIdsKey"/> value into a set of CS86xx diagnostic ids.
+    /// Entries may be separated by commas or semicolons; each entry is trimmed and uppercased,
+    /// entries that are not <c>CS86\d\d</c> are dropped, and duplicates are removed.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// ParseUpgradeIds("CS8600, cs8602;CS8604;CS1002");
+    /// // { "CS8600", "CS8602", "CS8604" } - CS1002 is outside CS86xx and is dropped.
+    /// ParseUpgradeIds("   ");
+    /// // ImmutableHashSet&lt;string&gt;.Empty - meaning "all CS86xx".
+    /// </code>
+    /// </example>
+    /// <param name="value">Raw configuration value; may be <c>null</c> or blank.</param>
+    /// <returns>
+    /// The recognized ids, compared case-insensitively, or <see cref="ImmutableHashSet{T}.Empty"/>
+    /// when <paramref name="value"/> is <c>null</c> or blank (meaning "all CS86xx").
+    /// </returns>
+    public static ImmutableHashSet<string> ParseUpgradeIds(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return ImmutableHashSet<string>.Empty;
+        }
+
+        var builder = ImmutableHashSet.CreateBuilder<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in value!.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var id = entry.Trim().ToUpperInvariant();
+            if (UpgradeIdPattern.IsMatch(id))
+            {
+                builder.Add(id);
+            }
+        }
+
+        return builder.ToImmutable();
     }
 
     /// <summary>
