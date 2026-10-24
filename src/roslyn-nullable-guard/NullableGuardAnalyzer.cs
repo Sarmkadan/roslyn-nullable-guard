@@ -148,9 +148,12 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
             yield return site;
         }
 
-        // TODO: NullCheckKind.NonNullableReturn - maybe-null values returned from non-nullable return types.
-
         foreach (var site in LocateAssignments(root, semanticModel, cancellationToken))
+        {
+            yield return site;
+        }
+
+        foreach (var site in LocateReturns(root, semanticModel, cancellationToken))
         {
             yield return site;
         }
@@ -470,6 +473,103 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Finds returned values (<c>return x;</c>, expression-bodied members and lambda expression bodies)
+    /// where a maybe-null value flows out of a method-like member declared with a non-nullable reference
+    /// return type without a null check. <c>yield return</c> is not a <see cref="ReturnStatementSyntax"/>
+    /// and is therefore never matched.
+    /// </summary>
+    private static IEnumerable<MissingNullCheck> LocateReturns(
+        SyntaxNode root,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        foreach (var node in root.DescendantNodes())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            ExpressionSyntax? returned = node switch
+            {
+                ReturnStatementSyntax { Expression: { } expression } => expression,
+                ArrowExpressionClauseSyntax arrow => arrow.Expression,
+                LambdaExpressionSyntax { ExpressionBody: { } body } => body,
+                _ => null,
+            };
+
+            if (returned == null)
+            {
+                continue;
+            }
+
+            var owner = semanticModel.GetEnclosingSymbol(returned.SpanStart, cancellationToken);
+            var returnType = GetDeclaredReturnType(owner);
+            if (returnType == null)
+            {
+                continue;
+            }
+
+            if (!IsPossiblyNullReferenceType(returned, semanticModel, cancellationToken))
+            {
+                continue;
+            }
+
+            if (NullCheckSyntaxHelper.IsGuardedInEnclosingBlock(returned, semanticModel, cancellationToken))
+            {
+                continue;
+            }
+
+            yield return new MissingNullCheck(returned, owner, NullCheckKind.NonNullableReturn);
+        }
+    }
+
+    /// <summary>
+    /// Returns the declared reference type a member hands back to its caller, or <see langword="null"/>
+    /// when the member is not method-like, the type is not a non-nullable reference type, or the member
+    /// is a <c>Task</c>/<c>ValueTask</c>-returning async method without a single type argument.
+    /// For async methods the <c>Task&lt;T&gt;</c>/<c>ValueTask&lt;T&gt;</c> wrapper is unwrapped to <c>T</c>.
+    /// </summary>
+    private static ITypeSymbol? GetDeclaredReturnType(ISymbol? owner)
+    {
+        ITypeSymbol? type;
+        switch (owner)
+        {
+            case IMethodSymbol method:
+                type = method.IsAsync ? UnwrapTaskType(method.ReturnType) : method.ReturnType;
+                break;
+
+            case IPropertySymbol property:
+                type = property.Type;
+                break;
+
+            default:
+                return null;
+        }
+
+        if (type == null)
+        {
+            return null;
+        }
+
+        return type.IsReferenceType && type.NullableAnnotation == NullableAnnotation.NotAnnotated
+            ? type
+            : null;
+    }
+
+    /// <summary>
+    /// Returns <c>T</c> for <c>Task&lt;T&gt;</c> or <c>ValueTask&lt;T&gt;</c>; returns <see langword="null"/> for any other type.
+    /// </summary>
+    private static ITypeSymbol? UnwrapTaskType(ITypeSymbol? type)
+    {
+        if (type is INamedTypeSymbol { TypeArguments.Length: 1 } named
+            && named.OriginalDefinition.ContainingNamespace.ToDisplayString() == "System.Threading.Tasks"
+            && named.Name is "Task" or "ValueTask")
+        {
+            return named.TypeArguments[0];
+        }
+
+        return null;
     }
 
     /// <summary>
