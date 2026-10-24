@@ -646,20 +646,9 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
                 }
             }
 
-            var fixStyle = NullableGuardOptions.ToConfigValue(options.FixStyle);
             foreach (var missing in Locate(root, context.SemanticModel, context.CancellationToken))
             {
-                var properties = ImmutableDictionary<string, string?>.Empty
-                    .Add(KindProperty, missing.Kind.ToString())
-                    .Add(FixStyleProperty, fixStyle);
-
-                context.ReportDiagnostic(Diagnostic.Create(
-                    MissingNullCheckRule,
-                    missing.Location,
-                    options.Severity,
-                    additionalLocations: null,
-                    properties: properties,
-                    messageArgs: missing.Expression.ToString()));
+                context.ReportDiagnostic(missing.ToDiagnostic(options));
             }
         }
         catch (OperationCanceledException)

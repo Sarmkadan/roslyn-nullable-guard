@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 
 namespace RoslynNullableGuard;
@@ -31,6 +32,35 @@ public sealed class MissingNullCheck
 
     /// <summary>Gets the source location of <see cref="Expression"/>.</summary>
     public Location Location => Expression.GetLocation();
+
+    /// <summary>Gets the symbol name behind <see cref="Expression"/>, falling back to the expression text.</summary>
+    public string SymbolName => Symbol?.Name ?? Expression.ToString();
+
+    /// <summary>
+    /// Builds the NG0002 diagnostic for this site at the severity and fix style from <paramref name="options"/>.
+    /// </summary>
+    /// <param name="options">Analyzer options for the syntax tree containing <see cref="Expression"/>.</param>
+    /// <returns>A diagnostic ready to report.</returns>
+    public Diagnostic ToDiagnostic(NullableGuardOptions options)
+    {
+        var properties = ImmutableDictionary<string, string?>.Empty
+            .Add(NullableGuardAnalyzer.KindProperty, Kind.ToString())
+            .Add(NullableGuardAnalyzer.FixStyleProperty, NullableGuardOptions.ToConfigValue(options.FixStyle));
+
+        return Diagnostic.Create(
+            NullableGuardAnalyzer.MissingNullCheckRule,
+            Location,
+            options.Severity,
+            additionalLocations: null,
+            properties: properties,
+            messageArgs: Expression.ToString().Trim());
+    }
+
+    /// <inheritdoc />
+    public override string ToString()
+    {
+        return $"{Kind}: {SymbolName} @ {Location.GetLineSpan().StartLinePosition}";
+    }
 }
 
 /// <summary>
