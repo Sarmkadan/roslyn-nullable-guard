@@ -59,7 +59,58 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
     /// <inheritdoc />
     public bool ShouldUpgrade(Diagnostic diagnostic, NullableGuardOptions options)
     {
-        throw new NotImplementedException();
+        var id = diagnostic.Id;
+        if (!IsNullableWarningId(id))
+        {
+            return false;
+        }
+
+        if (diagnostic.IsSuppressed)
+        {
+            return false;
+        }
+
+        // Already at or above the configured severity; re-reporting adds nothing.
+        if (diagnostic.Severity >= options.Severity)
+        {
+            return false;
+        }
+
+        // No source location means there is nowhere to report the upgraded diagnostic.
+        if (diagnostic.Location.SourceTree == null)
+        {
+            return false;
+        }
+
+        if (options.UpgradeIds.IsEmpty)
+        {
+            return true;
+        }
+
+        // ParseUpgradeIds builds the set with a case-insensitive comparer.
+        return options.UpgradeIds.Contains(id);
+    }
+
+    /// <summary>
+    /// Returns true if <paramref name="id"/> starts with <c>CS86</c> followed by two digits (CS86xx).
+    /// </summary>
+    private static bool IsNullableWarningId(string id)
+    {
+        if (id.Length < 6
+            || id[0] != 'C'
+            || id[1] != 'S'
+            || id[2] != '8'
+            || id[3] != '6')
+        {
+            return false;
+        }
+
+        return IsAsciiDigit(id[4]) && IsAsciiDigit(id[5]);
+    }
+
+    private static bool IsAsciiDigit(char c)
+    {
+        return c >= '0' && c <= '9';
     }
 
     /// <inheritdoc />
