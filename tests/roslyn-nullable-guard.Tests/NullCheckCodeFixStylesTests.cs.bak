@@ -1,0 +1,234 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CodeFixes;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Testing;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Testing;
+using RoslynNullableGuard;
+using RoslynNullableGuard.Tests.TestHelpers;
+
+namespace RoslynNullableGuard.Tests;
+
+/// <summary>
+/// Tests for the different code fix styles driven by <c>nullable_guard.fix_style</c> in .editorconfig.
+/// </summary>
+public class NullCheckCodeFixStylesTests
+{
+    private const string UserType = """
+        public class User
+        {
+            public string Name { get; set; } = "";
+        }
+        """;
+
+    /// <summary>
+    /// Creates a test with the specified analyzer config.
+    /// </summary>
+    private static CSharpCodeFixTest<NullableGuardAnalyzer, NullCheckCodeFixProvider, Verifiers.DefaultVerifier> CreateTest(
+        string source,
+        string fixedSource,
+        Dictionary<string, string>? analyzerConfig = null)
+    {
+        var test = new CSharpCodeFixTest<NullableGuardAnalyzer, NullCheckCodeFixProvider, Verifiers.DefaultVerifier>
+        {
+            TestCode = source,
+            FixedCode = fixedSource,
+        };
+
+        if (analyzerConfig != null)
+        {
+            test.TestState.AnalyzerConfigFiles.Add(("/.editorconfig", string.Join("\n", analyzerConfig.Select(kvp => $"{kvp.Key} = {kvp.Value}"))));
+        }
+
+        return test;
+    }
+
+    #region guard_clause style tests
+
+    [Fact]
+    public async Task GuardClause_VoidMethod_InsertsReturnGuard()
+    {
+        var source = UserType + """
+            public class C
+            {
+                void Log(string? msg) { Console.WriteLine({|NG0002:msg|}.Length); }
+            }
+            """;
+
+        var fixedSource = UserType + """
+            public class C
+            {
+                void Log(string? msg)
+                {
+                    if (msg is null)
+                    {
+                        return;
+                    }
+                    Console.WriteLine(msg.Length);
+                }
+            }
+            """;
+
+        var test = CreateTest(source, fixedSource, new Dictionary<string, string>
+        {
+            ["nullable_guard.fix_style"] = "guard_clause"
+        });
+
+        test.CodeActionEquivalenceKey = "NG0002_GuardClause";
+        await test.RunAsync();
+    }
+
+    [Fact]
+    public async Task GuardClause_ForeachLoop_InsertsContinueGuard()
+    {
+        var source = UserType + """
+            public class C
+            {
+                void Process(List<User?> items)
+                {
+                    foreach (var item in items)
+                    {
+                        item.Name.ToUpper();
+                    }
+                }
+            }
+            """;
+
+        var fixedSource = UserType + """
+            public class C
+            {
+                void Process(List<User?> items)
+                {
+                    foreach (var item in items)
+                    {
+                        if (item is null)
+                        {
+                            continue;
+                        }
+                        item.Name.ToUpper();
+                    }
+                }
+            }
+            """;
+
+        var test = CreateTest(source, fixedSource, new Dictionary<string, string>
+        {
+            ["nullable_guard.fix_style"] = "guard_clause"
+        });
+
+        test.CodeActionEquivalenceKey = "NG0002_GuardClause";
+        await test.RunAsync();
+    }
+
+    [Fact]
+    public async Task GuardClause_NonVoidMethod_InsertsReturnDefaultGuard()
+    {
+        var source = UserType + """
+            public class C
+            {
+                int Count(string? s) { return {|NG0002:s|}.Length; }
+            }
+            """;
+
+        var fixedSource = UserType + """
+            public class C
+            {
+                int Count(string? s)
+                {
+                    if (s is null)
+                    {
+                        return default;
+                    }
+                    return s.Length;
+                }
+            }
+            """;
+
+        var test = CreateTest(source, fixedSource, new Dictionary<string, string>
+        {
+            ["nullable_guard.fix_style"] = "guard_clause"
+        });
+
+        test.CodeActionEquivalenceKey = "NG0002_GuardClause";
+        await test.RunAsync();
+    }
+
+    #endregion
+
+    #region null_conditional style tests
+
+    [Fact]
+    public async Task NullConditional_MemberAccess_RewritesToNullConditional()
+    {
+        var source = UserType + """
+            public class C
+            {
+                void M(User? user)
+                {
+                    var n = {|NG0002:user|}.Name;
+                }
+            }
+            """;
+
+        var fixedSource = UserType + """
+            public class C
+            {
+                void M(User? user)
+                {
+                    var n = user?.Name;
+                }
+            }
+            """;
+
+        var test = CreateTest(source, fixedSource, new Dictionary<string, string>
+        {
+            ["nullable_guard.fix_style"] = "null_conditional"
+        });
+
+        test.CodeActionEquivalenceKey = "NG0002_NullConditional";
+        await test.RunAsync();
+    }
+
+    [Fact]
+    public async Task NullConditional_ArgumentSite_NotApplicable_ThrowFallbackOffered()
+    {
+        var source = UserType + """
+            public class C
+            {
+                void Take(string s) { }
+                void M(User? user)
+                {
+                    Take({|NG0002:user|}.Name);
+                }
+            }
+            """;
+
+        // The null-conditional fix is not applicable for argument sites (would change the type).
+        // The throw fallback should be offered instead.
+        var fixedSource = UserType + """
+            public class C
+            {
+                void Take(string s) { }
+                void M(User? user)
+                {
+                    if (user is null)
+                    {
+                        throw new ArgumentNullException(nameof(user));
+                    }
+                    Take(user.Name);
+                }
+            }
+            """;
+
+        var test = CreateTest(source, fixedSource, new Dictionary<string, string>
+        {
+            ["nullable_guard.fix_style"] = "null_conditional"
+        });
+
+        // The throw action should be offered with this equivalence key
+        test.CodeActionEquivalenceKey = "NG0002_Throw";
+        await test.RunAsync();
+    }
+
+    #endregion
+}
