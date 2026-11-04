@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 
@@ -14,8 +15,20 @@ public sealed class MissingNullCheck
     /// <param name="expression">The expression whose value may be <see langword="null"/>.</param>
     /// <param name="symbol">Symbol the expression resolves to, if any.</param>
     /// <param name="kind">How the value is consumed at this site.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="expression"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="kind"/> is not a defined <see cref="NullCheckKind"/> value.</exception>
     public MissingNullCheck(SyntaxNode expression, ISymbol? symbol, NullCheckKind kind)
     {
+        if (expression is null)
+        {
+            throw new ArgumentNullException(nameof(expression));
+        }
+
+        if (!Enum.IsDefined(typeof(NullCheckKind), kind))
+        {
+            throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown null check kind.");
+        }
+
         Expression = expression;
         Symbol = symbol;
         Kind = kind;
