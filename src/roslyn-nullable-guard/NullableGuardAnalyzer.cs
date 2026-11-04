@@ -66,9 +66,25 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
         context.RegisterSemanticModelAction(AnalyzeSemanticModel);
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="diagnostic"/> is a nullable
+    /// warning that must be upgraded according to <paramref name="options"/>.
+    /// </summary>
+    /// <param name="diagnostic">A diagnostic produced by the C# compiler.</param>
+    /// <param name="options">Effective analyzer options for the compilation.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="diagnostic"/> or <paramref name="options"/> is <see langword="null"/>.</exception>
     public bool ShouldUpgrade(Diagnostic diagnostic, NullableGuardOptions options)
     {
+        if (diagnostic is null)
+        {
+            throw new ArgumentNullException(nameof(diagnostic));
+        }
+
+        if (options is null)
+        {
+            throw new ArgumentNullException(nameof(options));
+        }
+
         var id = diagnostic.Id;
         if (!IsNullableWarningId(id))
         {
@@ -123,9 +139,25 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
         return c >= '0' && c <= '9';
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Creates the upgraded diagnostic that mirrors <paramref name="source"/>
+    /// at the severity configured in <paramref name="options"/>.
+    /// </summary>
+    /// <param name="source">The original compiler warning.</param>
+    /// <param name="options">Effective analyzer options for the compilation.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="source"/> or <paramref name="options"/> is <see langword="null"/>.</exception>
     public Diagnostic Upgrade(Diagnostic source, NullableGuardOptions options)
     {
+        if (source is null)
+        {
+            throw new ArgumentNullException(nameof(source));
+        }
+
+        if (options is null)
+        {
+            throw new ArgumentNullException(nameof(options));
+        }
+
         var properties = ImmutableDictionary<string, string?>.Empty
             .Add(OriginalIdProperty, source.Id);
 
@@ -138,8 +170,43 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
             $"{source.Id}: {source.GetMessage(CultureInfo.InvariantCulture)}");
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Enumerates every dereference or argument site inside <paramref name="root"/>
+    /// that lacks a guarding null check.
+    /// </summary>
+    /// <remarks>
+    /// Arguments are validated eagerly, when this method is called. The scan itself is deferred
+    /// until the returned sequence is enumerated.
+    /// </remarks>
+    /// <param name="root">Root node of the syntax tree to inspect.</param>
+    /// <param name="semanticModel">Semantic model for <paramref name="root"/>'s tree.</param>
+    /// <param name="cancellationToken">Token used to abort the scan.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="root"/> or <paramref name="semanticModel"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="root"/> does not belong to <paramref name="semanticModel"/>'s syntax tree.</exception>
     public IEnumerable<MissingNullCheck> Locate(
+        SyntaxNode root,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        if (root is null)
+        {
+            throw new ArgumentNullException(nameof(root));
+        }
+
+        if (semanticModel is null)
+        {
+            throw new ArgumentNullException(nameof(semanticModel));
+        }
+
+        if (root.SyntaxTree != semanticModel.SyntaxTree)
+        {
+            throw new ArgumentException("Root does not belong to the semantic model's syntax tree.", nameof(root));
+        }
+
+        return LocateCore(root, semanticModel, cancellationToken);
+    }
+
+    private static IEnumerable<MissingNullCheck> LocateCore(
         SyntaxNode root,
         SemanticModel semanticModel,
         CancellationToken cancellationToken)
