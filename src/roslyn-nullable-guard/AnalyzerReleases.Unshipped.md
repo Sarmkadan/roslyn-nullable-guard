@@ -5,5 +5,5 @@
 
 Rule ID | Category | Severity | Notes
 --------|----------|----------|-------
-NG0001 | Nullability | Error | Compiler nullable warning upgraded to configured severity
-NG0002 | Nullability | Error | Possibly-null value used without a null check
+NG0001 | Nullability | Error | NullableGuardAnalyzer.UpgradedWarningRule: compiler CS86xx nullable warning upgraded to the severity configured by nullable_guard.severity
+NG0002 | Nullability | Error | NullableGuardAnalyzer.MissingNullCheckRule: possibly-null value used without a null check; fixed by NullCheckCodeFixProvider

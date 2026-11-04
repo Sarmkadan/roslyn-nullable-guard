@@ -1,0 +1,15 @@
+is_global = true
+
+# RoslynNullableGuard defaults. Remove a key to fall back to the same default.
+
+# Severity for upgraded CS86xx nullable diagnostics: error | warning | info
+nullable_guard.severity = error
+
+# Comma-separated CS86xx ids to upgrade; empty means all CS86xx
+nullable_guard.upgrade_ids =
+
+# Shape of inserted null checks: throw | guard_clause | null_conditional
+nullable_guard.fix_style = throw
+
+# Whether generated files are analyzed: true | false
+nullable_guard.include_generated = false

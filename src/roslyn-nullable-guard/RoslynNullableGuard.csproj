@@ -32,6 +32,7 @@
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <None Include="$(OutputPath)/$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+    <None Include="build/RoslynNullableGuard.props" Pack="true" PackagePath="build" />
   </ItemGroup>
 
 </Project>
