@@ -44,13 +44,51 @@ public sealed class NullableGuardOptions
     public bool IncludeGeneratedCode { get; init; }
 
     /// <summary>
+    /// Checks that this option set is internally consistent and well formed.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// <see cref="Severity"/> is <see cref="DiagnosticSeverity.Hidden"/> while <see cref="UpgradeIds"/>
+    /// is non-empty, or an entry in <see cref="UpgradeIds"/> is not a <c>CS86\d\d</c> id.
+    /// </exception>
+    public void Validate()
+    {
+        if (Severity == DiagnosticSeverity.Hidden && !UpgradeIds.IsEmpty)
+        {
+            throw new InvalidOperationException(
+                "Hidden severity with upgrade_ids is pointless: hidden upgrades have no effect.");
+        }
+
+        foreach (var id in UpgradeIds)
+        {
+            if (!UpgradeIdPattern.IsMatch(id))
+            {
+                throw new InvalidOperationException(
+                    $"Upgrade id '{id}' is not a CS86xx nullable diagnostic id.");
+            }
+        }
+    }
+
+    /// <summary>
     /// Reads options for <paramref name="tree"/> from the analyzer config, falling
     /// back to <see cref="Default"/> for missing keys.
     /// </summary>
     /// <param name="provider">Analyzer config provider from the analysis context.</param>
     /// <param name="tree">Syntax tree whose options are requested.</param>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="provider"/> or <paramref name="tree"/> is <c>null</c>.
+    /// </exception>
     public static NullableGuardOptions FromAnalyzerConfig(AnalyzerConfigOptionsProvider provider, SyntaxTree tree)
     {
+        if (provider is null)
+        {
+            throw new ArgumentNullException(nameof(provider));
+        }
+
+        if (tree is null)
+        {
+            throw new ArgumentNullException(nameof(tree));
+        }
+
         return FromAnalyzerConfig(provider.GetOptions(tree));
     }
 
@@ -60,8 +98,14 @@ public sealed class NullableGuardOptions
     /// </summary>
     /// <param name="options">Analyzer config options for a syntax tree.</param>
     /// <returns>A new option set; never <c>null</c>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     public static NullableGuardOptions FromAnalyzerConfig(AnalyzerConfigOptions options)
     {
+        if (options is null)
+        {
+            throw new ArgumentNullException(nameof(options));
+        }
+
         var severity = Default.Severity;
         if (options.TryGetValue(SeverityKey, out var rawSeverity) && TryParseSeverity(rawSeverity, out var parsedSeverity))
         {
