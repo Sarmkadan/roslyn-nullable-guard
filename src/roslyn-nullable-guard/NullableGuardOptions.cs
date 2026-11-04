@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
@@ -79,6 +80,28 @@ public sealed class NullableGuardOptions
     /// </exception>
     public static NullableGuardOptions FromAnalyzerConfig(AnalyzerConfigOptionsProvider provider, SyntaxTree tree)
     {
+        return FromAnalyzerConfig(provider, tree, out _);
+    }
+
+    /// <summary>
+    /// Reads options for <paramref name="tree"/> from the analyzer config, falling back to
+    /// <see cref="Default"/> for missing or unparseable values, and reports those values in
+    /// <paramref name="problems"/>.
+    /// </summary>
+    /// <param name="provider">Analyzer config provider from the analysis context.</param>
+    /// <param name="tree">Syntax tree whose options are requested.</param>
+    /// <param name="problems">
+    /// One human-readable message per key whose value is present but unparseable; empty when the
+    /// configuration is valid.
+    /// </param>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="provider"/> or <paramref name="tree"/> is <c>null</c>.
+    /// </exception>
+    public static NullableGuardOptions FromAnalyzerConfig(
+        AnalyzerConfigOptionsProvider provider,
+        SyntaxTree tree,
+        out ImmutableArray<string> problems)
+    {
         if (provider is null)
         {
             throw new ArgumentNullException(nameof(provider));
@@ -89,7 +112,7 @@ public sealed class NullableGuardOptions
             throw new ArgumentNullException(nameof(tree));
         }
 
-        return FromAnalyzerConfig(provider.GetOptions(tree));
+        return Parse(provider.GetOptions(tree), out problems);
     }
 
     /// <summary>
@@ -101,27 +124,55 @@ public sealed class NullableGuardOptions
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     public static NullableGuardOptions FromAnalyzerConfig(AnalyzerConfigOptions options)
     {
+        return Parse(options, out _);
+    }
+
+    private static NullableGuardOptions Parse(AnalyzerConfigOptions options, out ImmutableArray<string> problems)
+    {
         if (options is null)
         {
             throw new ArgumentNullException(nameof(options));
         }
 
+        var issues = ImmutableArray.CreateBuilder<string>();
+
         var severity = Default.Severity;
-        if (options.TryGetValue(SeverityKey, out var rawSeverity) && TryParseSeverity(rawSeverity, out var parsedSeverity))
+        if (options.TryGetValue(SeverityKey, out var rawSeverity))
         {
-            severity = parsedSeverity;
+            if (TryParseSeverity(rawSeverity, out var parsedSeverity))
+            {
+                severity = parsedSeverity;
+            }
+            else
+            {
+                issues.Add($"{SeverityKey}: '{rawSeverity}' is not one of error, warning, info, hidden");
+            }
         }
 
         var upgradeIds = Default.UpgradeIds;
         if (options.TryGetValue(UpgradeIdsKey, out var rawUpgradeIds))
         {
             upgradeIds = ParseUpgradeIds(rawUpgradeIds);
+            foreach (var entry in SplitUpgradeIds(rawUpgradeIds))
+            {
+                if (!UpgradeIdPattern.IsMatch(entry.ToUpperInvariant()))
+                {
+                    issues.Add($"{UpgradeIdsKey}: '{entry}' is not a CS86xx id");
+                }
+            }
         }
 
         var fixStyle = Default.FixStyle;
-        if (options.TryGetValue(FixStyleKey, out var rawFixStyle) && TryParseFixStyle(rawFixStyle, out var parsedFixStyle))
+        if (options.TryGetValue(FixStyleKey, out var rawFixStyle))
         {
-            fixStyle = parsedFixStyle;
+            if (TryParseFixStyle(rawFixStyle, out var parsedFixStyle))
+            {
+                fixStyle = parsedFixStyle;
+            }
+            else
+            {
+                issues.Add($"{FixStyleKey}: '{rawFixStyle}' is not one of throw, guard_clause, null_conditional");
+            }
         }
 
         var includeGenerated = Default.IncludeGeneratedCode;
@@ -136,7 +187,13 @@ public sealed class NullableGuardOptions
             {
                 includeGenerated = false;
             }
+            else
+            {
+                issues.Add($"{IncludeGeneratedKey}: '{rawIncludeGenerated}' is not one of true, false");
+            }
         }
+
+        problems = issues.ToImmutable();
 
         return new NullableGuardOptions
         {
@@ -173,9 +230,9 @@ public sealed class NullableGuardOptions
         }
 
         var builder = ImmutableHashSet.CreateBuilder<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var entry in value!.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries))
+        foreach (var entry in SplitUpgradeIds(value))
         {
-            var id = entry.Trim().ToUpperInvariant();
+            var id = entry.ToUpperInvariant();
             if (UpgradeIdPattern.IsMatch(id))
             {
                 builder.Add(id);
@@ -183,6 +240,27 @@ public sealed class NullableGuardOptions
         }
 
         return builder.ToImmutable();
+    }
+
+    /// <summary>
+    /// Splits a raw <see cref="UpgradeIdsKey"/> value into its trimmed, non-blank entries, in order.
+    /// Entries are not validated.
+    /// </summary>
+    private static IEnumerable<string> SplitUpgradeIds(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            yield break;
+        }
+
+        foreach (var entry in value!.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var trimmed = entry.Trim();
+            if (trimmed.Length > 0)
+            {
+                yield return trimmed;
+            }
+        }
     }
 
     /// <summary>

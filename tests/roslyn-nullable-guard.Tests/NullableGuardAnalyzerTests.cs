@@ -13,6 +13,7 @@ public class NullableGuardAnalyzerTests
 
         Assert.Contains(NullableGuardAnalyzer.UpgradedWarningId, ids);
         Assert.Contains(NullableGuardAnalyzer.MissingNullCheckId, ids);
+        Assert.Contains(NullableGuardAnalyzer.InvalidConfigurationId, ids);
     }
 
     [Fact]

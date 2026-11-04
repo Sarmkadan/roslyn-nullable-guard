@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Globalization;
@@ -32,7 +33,13 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
     /// <summary>Diagnostic id for a missing null check the fixer can insert.</summary>
     public const string MissingNullCheckId = "NG0002";
 
+    /// <summary>Diagnostic id for a <c>nullable_guard.*</c> value that is present but unparseable.</summary>
+    public const string InvalidConfigurationId = "NG0003";
+
     private const string Category = "Nullability";
+
+    private readonly ConcurrentDictionary<string, byte> _reportedConfigProblems =
+        new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
 
     /// <summary>Descriptor for <see cref="UpgradedWarningId"/>.</summary>
     public static readonly DiagnosticDescriptor UpgradedWarningRule = new DiagnosticDescriptor(
@@ -54,9 +61,19 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
         isEnabledByDefault: true,
         description: "A possibly-null value is dereferenced or passed to a non-nullable target without a guard.");
 
+    /// <summary>Descriptor for <see cref="InvalidConfigurationId"/>.</summary>
+    public static readonly DiagnosticDescriptor InvalidConfigurationRule = new DiagnosticDescriptor(
+        InvalidConfigurationId,
+        title: "Invalid nullable_guard configuration",
+        messageFormat: "{0}",
+        "Configuration",
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: "A nullable_guard.* value is present but unparseable, so the default is used instead.");
+
     /// <inheritdoc />
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics =>
-        ImmutableArray.Create(UpgradedWarningRule, MissingNullCheckRule);
+        ImmutableArray.Create(UpgradedWarningRule, MissingNullCheckRule, InvalidConfigurationRule);
 
     /// <inheritdoc />
     public override void Initialize(AnalysisContext context)
@@ -690,8 +707,18 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
         try
         {
             var tree = context.SemanticModel.SyntaxTree;
-            var options = NullableGuardOptions.FromAnalyzerConfig(context.Options.AnalyzerConfigOptionsProvider, tree);
+            var options = NullableGuardOptions.FromAnalyzerConfig(
+                context.Options.AnalyzerConfigOptionsProvider, tree, out var configProblems);
             var root = tree.GetRoot(context.CancellationToken);
+
+            // Analyzer instances are per-compilation, so the guard only suppresses repeats within one run.
+            foreach (var problem in configProblems)
+            {
+                if (_reportedConfigProblems.TryAdd($"{tree.FilePath}|{problem}", 0))
+                {
+                    context.ReportDiagnostic(Diagnostic.Create(InvalidConfigurationRule, Location.None, problem));
+                }
+            }
 
             if (!options.IncludeGeneratedCode && IsGeneratedFile(tree, root))
             {
