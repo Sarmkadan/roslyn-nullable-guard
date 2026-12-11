@@ -22,7 +22,9 @@ internal static class NullCheckSyntaxHelper
     /// <item><c>if (x is not null) { ... }</c> or <c>if (x != null) { ... }</c> with the expression inside the block (also <c>&amp;&amp;</c> operands)</item>
     /// </list>
     /// Symbols are compared with <see cref="SymbolEqualityComparer.Default"/>. This is a syntactic
-    /// heuristic: it does not track reassignment between the guard and the expression.
+    /// heuristic: a guard in the same block is cleared by a later <c>=</c> from a possibly-null value
+    /// or by an <c>out</c>/<c>ref</c> argument on the same symbol, but other flow (branches, loops,
+    /// writes through receivers) is not tracked.
     /// </summary>
     /// <param name="expression">The possibly-null expression being used.</param>
     /// <param name="model">Semantic model for the tree containing <paramref name="expression"/>.</param>
@@ -105,9 +107,11 @@ internal static class NullCheckSyntaxHelper
 
     /// <summary>
     /// Checks the statements of <paramref name="block"/> that end before <paramref name="expression"/>.
+    /// A guard is cleared by a later statement that may write a possibly-null value to the same reference.
     /// </summary>
     private static bool IsGuardedByPrecedingStatement(BlockSyntax block, ExpressionSyntax expression, SemanticModel model, CancellationToken ct)
     {
+        var guarded = false;
         foreach (var statement in block.Statements)
         {
             if (statement.Span.End > expression.SpanStart)
@@ -115,7 +119,59 @@ internal static class NullCheckSyntaxHelper
                 break;
             }
 
+            if (guarded && MayReassignPossiblyNull(statement, expression, model, ct))
+            {
+                guarded = false;
+            }
+
             if (IsGuardStatement(statement, expression, model, ct))
+            {
+                guarded = true;
+            }
+        }
+
+        return guarded;
+    }
+
+    /// <summary>
+    /// Returns true if <paramref name="statement"/> (including nested statements) assigns a possibly-null value to
+    /// <paramref name="target"/>, passes it as an <c>out</c> or <c>ref</c> argument, or assigns to it inside a tuple
+    /// deconstruction. A simple assignment whose right-hand side is proven non-null does not count.
+    /// </summary>
+    private static bool MayReassignPossiblyNull(StatementSyntax statement, ExpressionSyntax target, SemanticModel model, CancellationToken ct)
+    {
+        foreach (var node in statement.DescendantNodesAndSelf())
+        {
+            ct.ThrowIfCancellationRequested();
+
+            if (node is ArgumentSyntax argument
+                && (argument.RefKindKeyword.IsKind(SyntaxKind.OutKeyword) || argument.RefKindKeyword.IsKind(SyntaxKind.RefKeyword))
+                && IsSameReference(argument.Expression, target, model, ct))
+            {
+                return true;
+            }
+
+            if (node is not AssignmentExpressionSyntax assignment
+                || !assignment.IsKind(SyntaxKind.SimpleAssignmentExpression))
+            {
+                continue;
+            }
+
+            if (assignment.Left is TupleExpressionSyntax tuple)
+            {
+                foreach (var element in tuple.Arguments)
+                {
+                    if (IsSameReference(element.Expression, target, model, ct))
+                    {
+                        return true;
+                    }
+                }
+
+                continue;
+            }
+
+            if (IsSameReference(assignment.Left, target, model, ct)
+                && model.GetTypeInfo(assignment.Right, ct).Nullability.FlowState != NullableFlowState.NotNull)
             {
                 return true;
             }

@@ -152,4 +152,82 @@ public class NullCheckLocatorDereferenceTests
         Assert.Throws<OperationCanceledException>(
             () => analyzer.Locate(tree.GetRoot(), model, cts.Token).ToList());
     }
+
+    [Fact]
+    public void Locate_GuardThenReassignedFromNullableCall_ReportsDereference()
+    {
+        var source = """
+        public class Greeter
+        {
+            private static string? Find() => null;
+
+            public int Measure(string? s)
+            {
+                if (s is null) return 0;
+                s = Find();
+                return s.Length;
+            }
+        }
+        """;
+        var (tree, model) = TestCompilation.Create(source);
+        var analyzer = new NullableGuardAnalyzer();
+
+        var sites = analyzer.Locate(tree.GetRoot(), model, CancellationToken.None).ToList();
+
+        var site = Assert.Single(sites);
+        Assert.Equal(NullCheckKind.Dereference, site.Kind);
+        Assert.Equal("s", site.Expression.ToString());
+    }
+
+    [Fact]
+    public void Locate_GuardThenAssignedNonNullLiteral_ReportsNothing()
+    {
+        var source = """
+        public class Greeter
+        {
+            public int Measure(string? s)
+            {
+                if (s is null) return 0;
+                s = "x";
+                return s.Length;
+            }
+        }
+        """;
+        var (tree, model) = TestCompilation.Create(source);
+        var analyzer = new NullableGuardAnalyzer();
+
+        var sites = analyzer.Locate(tree.GetRoot(), model, CancellationToken.None).ToList();
+
+        Assert.Empty(sites);
+    }
+
+    [Fact]
+    public void Locate_GuardThenOutArgumentReassign_ReportsDereference()
+    {
+        var source = """
+        public class Greeter
+        {
+            private static bool TryGet(out string? v)
+            {
+                v = null;
+                return false;
+            }
+
+            public int Measure(string? s)
+            {
+                if (s is null) return 0;
+                TryGet(out s);
+                return s.Length;
+            }
+        }
+        """;
+        var (tree, model) = TestCompilation.Create(source);
+        var analyzer = new NullableGuardAnalyzer();
+
+        var sites = analyzer.Locate(tree.GetRoot(), model, CancellationToken.None).ToList();
+
+        var site = Assert.Single(sites);
+        Assert.Equal(NullCheckKind.Dereference, site.Kind);
+        Assert.Equal("s", site.Expression.ToString());
+    }
 }
