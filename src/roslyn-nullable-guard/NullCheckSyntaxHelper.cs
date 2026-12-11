@@ -16,7 +16,7 @@ internal static class NullCheckSyntaxHelper
     /// Returns true when <paramref name="expression"/> is guarded by a null check that precedes it
     /// in the same block or in an enclosing block. Recognised guards on the same symbol:
     /// <list type="bullet">
-    /// <item><c>if (x is null) return/throw/continue/break;</c> (also <c>== null</c>, and <c>||</c> operands)</item>
+    /// <item><c>if (x is null) return/throw/continue/break/yield break/goto/[DoesNotReturn] call;</c> (also <c>== null</c>, and <c>||</c> operands)</item>
     /// <item><c>ArgumentNullException.ThrowIfNull(x);</c></item>
     /// <item><c>x ??= ...;</c></item>
     /// <item><c>if (x is not null) { ... }</c> or <c>if (x != null) { ... }</c> with the expression inside the block (also <c>&amp;&amp;</c> operands)</item>
@@ -189,7 +189,7 @@ internal static class NullCheckSyntaxHelper
         {
             case IfStatementSyntax ifStatement:
                 return ImpliesNonNull(ifStatement.Condition, whenTrue: false, target, model, ct)
-                    && IsExit(ifStatement.Statement);
+                    && IsExit(ifStatement.Statement, model, ct);
 
             case ExpressionStatementSyntax expressionStatement:
                 if (expressionStatement.Expression is AssignmentExpressionSyntax assignment)
@@ -209,26 +209,62 @@ internal static class NullCheckSyntaxHelper
     }
 
     /// <summary>
-    /// Returns true if <paramref name="statement"/> is a jump (<c>return</c>, <c>throw</c>, <c>continue</c>, <c>break</c>)
-    /// or a block whose last statement is one.
+    /// Returns true if <paramref name="statement"/> is a jump (see <see cref="IsJump"/>) or a block whose last statement is one.
     /// </summary>
-    private static bool IsExit(StatementSyntax statement)
+    private static bool IsExit(StatementSyntax statement, SemanticModel model, CancellationToken ct)
     {
         if (statement is BlockSyntax block)
         {
             return block.Statements.Count > 0
-                && IsJump(block.Statements[block.Statements.Count - 1]);
+                && IsJump(block.Statements[block.Statements.Count - 1], model, ct);
         }
 
-        return IsJump(statement);
+        return IsJump(statement, model, ct);
     }
 
-    private static bool IsJump(StatementSyntax statement)
+    /// <summary>
+    /// Returns true if <paramref name="statement"/> leaves the enclosing flow: <c>return</c>, <c>throw</c>,
+    /// <c>continue</c>, <c>break</c>, <c>yield break</c>, <c>goto</c>, or a call to a method annotated
+    /// <c>[DoesNotReturn]</c> as an expression statement.
+    /// </summary>
+    private static bool IsJump(StatementSyntax statement, SemanticModel model, CancellationToken ct)
     {
-        return statement is ReturnStatementSyntax
-            or ThrowStatementSyntax
-            or ContinueStatementSyntax
-            or BreakStatementSyntax;
+        switch (statement)
+        {
+            case ReturnStatementSyntax or ThrowStatementSyntax or ContinueStatementSyntax or BreakStatementSyntax or GotoStatementSyntax:
+                return true;
+
+            case YieldStatementSyntax yield:
+                return yield.IsKind(SyntaxKind.YieldBreakStatement);
+
+            case ExpressionStatementSyntax { Expression: InvocationExpressionSyntax invocation }:
+                return IsDoesNotReturn(invocation, model, ct);
+
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Returns true if <paramref name="invocation"/> binds to a method annotated with
+    /// <c>System.Diagnostics.CodeAnalysis.DoesNotReturnAttribute</c>.
+    /// </summary>
+    private static bool IsDoesNotReturn(InvocationExpressionSyntax invocation, SemanticModel model, CancellationToken ct)
+    {
+        if (model.GetSymbolInfo(invocation, ct).Symbol is not IMethodSymbol method)
+        {
+            return false;
+        }
+
+        foreach (var attribute in method.GetAttributes())
+        {
+            if (attribute.AttributeClass?.ToDisplayString() == "System.Diagnostics.CodeAnalysis.DoesNotReturnAttribute")
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
