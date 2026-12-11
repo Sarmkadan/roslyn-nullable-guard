@@ -287,6 +287,11 @@ internal static class NullCheckSyntaxHelper
     {
         condition = Unwrap(condition);
 
+        if (condition is PrefixUnaryExpressionSyntax negation && negation.IsKind(SyntaxKind.LogicalNotExpression))
+        {
+            return ImpliesNonNull(negation.Operand, !whenTrue, target, model, ct);
+        }
+
         if (whenTrue
                 ? IsNotNullTest(condition, target, model, ct)
                 : IsNullTest(condition, target, model, ct))
@@ -306,14 +311,14 @@ internal static class NullCheckSyntaxHelper
     }
 
     /// <summary>
-    /// Matches <c>target is null</c> or <c>target == null</c> (either operand order).
+    /// Matches <c>target is null</c>, <c>target is not { }</c> or <c>target == null</c> (either operand order).
     /// </summary>
     private static bool IsNullTest(ExpressionSyntax condition, ExpressionSyntax target, SemanticModel model, CancellationToken ct)
     {
         if (condition is IsPatternExpressionSyntax isPattern)
         {
-            return isPattern.Pattern is ConstantPatternSyntax constant
-                && IsNullLiteral(constant.Expression)
+            return ((isPattern.Pattern is ConstantPatternSyntax constant && IsNullLiteral(constant.Expression))
+                    || IsNotEmptyRecursivePattern(isPattern.Pattern))
                 && IsSameReference(isPattern.Expression, target, model, ct);
         }
 
@@ -323,22 +328,70 @@ internal static class NullCheckSyntaxHelper
     }
 
     /// <summary>
-    /// Matches <c>target is not null</c> or <c>target != null</c> (either operand order).
+    /// Matches <c>target is not null</c>, <c>target is { }</c>, <c>target is object</c> or <c>target != null</c>
+    /// (either operand order for the null comparison).
     /// </summary>
     private static bool IsNotNullTest(ExpressionSyntax condition, ExpressionSyntax target, SemanticModel model, CancellationToken ct)
     {
         if (condition is IsPatternExpressionSyntax isPattern)
         {
-            return isPattern.Pattern is UnaryPatternSyntax notPattern
-                && notPattern.IsKind(SyntaxKind.NotPattern)
-                && notPattern.Pattern is ConstantPatternSyntax constant
-                && IsNullLiteral(constant.Expression)
+            return (IsNotNullPattern(isPattern.Pattern) || IsEmptyRecursivePattern(isPattern.Pattern))
                 && IsSameReference(isPattern.Expression, target, model, ct);
+        }
+
+        // "x is object" is a binary is-expression, not a pattern.
+        if (condition is BinaryExpressionSyntax isExpression && isExpression.IsKind(SyntaxKind.IsExpression))
+        {
+            return IsObjectType(isExpression.Right, model, ct)
+                && IsSameReference(isExpression.Left, target, model, ct);
         }
 
         return condition is BinaryExpressionSyntax binary
             && binary.IsKind(SyntaxKind.NotEqualsExpression)
             && IsNullComparison(binary, target, model, ct);
+    }
+
+    /// <summary>
+    /// Returns true for <c>not null</c>, which excludes <c>null</c> for a reference type.
+    /// </summary>
+    private static bool IsNotNullPattern(PatternSyntax pattern)
+    {
+        return pattern is UnaryPatternSyntax notPattern
+            && notPattern.IsKind(SyntaxKind.NotPattern)
+            && notPattern.Pattern is ConstantPatternSyntax constant
+            && IsNullLiteral(constant.Expression);
+    }
+
+    /// <summary>
+    /// Returns true when <paramref name="type"/> binds to <see cref="object"/>. For a reference type, <c>is object</c>
+    /// is equivalent to <c>is not null</c>.
+    /// </summary>
+    private static bool IsObjectType(ExpressionSyntax type, SemanticModel model, CancellationToken ct)
+    {
+        return model.GetSymbolInfo(type, ct).Symbol is ITypeSymbol { SpecialType: SpecialType.System_Object };
+    }
+
+    /// <summary>
+    /// Returns true for a bare <c>{ }</c> property pattern: no type, designation, positional clause or subpatterns.
+    /// </summary>
+    private static bool IsEmptyRecursivePattern(PatternSyntax pattern)
+    {
+        return pattern is RecursivePatternSyntax recursive
+            && recursive.Type is null
+            && recursive.PositionalPatternClause is null
+            && recursive.Designation is null
+            && recursive.PropertyPatternClause is not null
+            && recursive.PropertyPatternClause.Subpatterns.Count == 0;
+    }
+
+    /// <summary>
+    /// Returns true for <c>not { }</c>, the negation of a bare <c>{ }</c> property pattern.
+    /// </summary>
+    private static bool IsNotEmptyRecursivePattern(PatternSyntax pattern)
+    {
+        return pattern is UnaryPatternSyntax notPattern
+            && notPattern.IsKind(SyntaxKind.NotPattern)
+            && IsEmptyRecursivePattern(notPattern.Pattern);
     }
 
     /// <summary>
