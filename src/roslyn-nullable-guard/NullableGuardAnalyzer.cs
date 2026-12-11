@@ -472,27 +472,14 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
                 case AssignmentExpressionSyntax assignment
                     when assignment.IsKind(SyntaxKind.SimpleAssignmentExpression):
                 {
-                    var rhs = assignment.Right;
-                    if (IsNullLiteral(rhs))
+                    var site = TryCreateAssignmentSite(
+                        assignment.Right,
+                        GetAssignmentTargetSymbol(semanticModel, assignment.Left, cancellationToken),
+                        semanticModel,
+                        cancellationToken);
+                    if (site != null)
                     {
-                        break;
-                    }
-
-                    var targetSymbol = GetAssignmentTargetSymbol(semanticModel, assignment.Left);
-                    if (targetSymbol == null)
-                    {
-                        break;
-                    }
-
-                    if (!IsNonNullableReferenceType(targetSymbol))
-                    {
-                        break;
-                    }
-
-                    var rhsTypeInfo = semanticModel.GetTypeInfo(rhs, cancellationToken);
-                    if (rhsTypeInfo.Nullability.FlowState == NullableFlowState.MaybeNull)
-                    {
-                        yield return new MissingNullCheck(rhs, targetSymbol, NullCheckKind.NonNullableAssignment);
+                        yield return site;
                     }
 
                     break;
@@ -509,27 +496,14 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
                         break;
                     }
 
-                    var rhs = equalsClause.Value;
-                    if (IsNullLiteral(rhs))
+                    var site = TryCreateAssignmentSite(
+                        equalsClause.Value,
+                        semanticModel.GetDeclaredSymbol(declarator, cancellationToken),
+                        semanticModel,
+                        cancellationToken);
+                    if (site != null)
                     {
-                        break;
-                    }
-
-                    var targetSymbol = semanticModel.GetDeclaredSymbol(declarator, cancellationToken);
-                    if (targetSymbol == null)
-                    {
-                        break;
-                    }
-
-                    if (!IsNonNullableReferenceType(targetSymbol))
-                    {
-                        break;
-                    }
-
-                    var rhsTypeInfo = semanticModel.GetTypeInfo(rhs, cancellationToken);
-                    if (rhsTypeInfo.Nullability.FlowState == NullableFlowState.MaybeNull)
-                    {
-                        yield return new MissingNullCheck(rhs, targetSymbol, NullCheckKind.NonNullableAssignment);
+                        yield return site;
                     }
 
                     break;
@@ -539,33 +513,44 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
                 case PropertyDeclarationSyntax property
                     when property.Initializer is EqualsValueClauseSyntax propEqualsClause:
                 {
-                    var rhs = propEqualsClause.Value;
-                    if (IsNullLiteral(rhs))
+                    var site = TryCreateAssignmentSite(
+                        propEqualsClause.Value,
+                        semanticModel.GetDeclaredSymbol(property, cancellationToken),
+                        semanticModel,
+                        cancellationToken);
+                    if (site != null)
                     {
-                        break;
-                    }
-
-                    var targetSymbol = semanticModel.GetDeclaredSymbol(property, cancellationToken);
-                    if (targetSymbol == null)
-                    {
-                        break;
-                    }
-
-                    if (!IsNonNullableReferenceType(targetSymbol))
-                    {
-                        break;
-                    }
-
-                    var rhsTypeInfo = semanticModel.GetTypeInfo(rhs, cancellationToken);
-                    if (rhsTypeInfo.Nullability.FlowState == NullableFlowState.MaybeNull)
-                    {
-                        yield return new MissingNullCheck(rhs, targetSymbol, NullCheckKind.NonNullableAssignment);
+                        yield return site;
                     }
 
                     break;
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Returns a <see cref="NullCheckKind.NonNullableAssignment"/> site when <paramref name="rhs"/> is a possibly-null
+    /// reference value assigned to <paramref name="target"/>, a non-nullable reference local, field or property.
+    /// Returns <see langword="null"/> for null literals, unresolved targets, and nullable or value-typed sources.
+    /// </summary>
+    private static MissingNullCheck? TryCreateAssignmentSite(
+        ExpressionSyntax rhs,
+        ISymbol? target,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        if (IsNullLiteral(rhs) || target == null || !IsNonNullableReferenceType(target))
+        {
+            return null;
+        }
+
+        if (!IsPossiblyNullReferenceType(rhs, semanticModel, cancellationToken))
+        {
+            return null;
+        }
+
+        return new MissingNullCheck(rhs, target, NullCheckKind.NonNullableAssignment);
     }
 
     /// <summary>
@@ -676,9 +661,9 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
     /// <summary>
     /// Resolves the symbol for the left-hand side of an assignment expression.
     /// </summary>
-    private static ISymbol? GetAssignmentTargetSymbol(SemanticModel model, ExpressionSyntax target)
+    private static ISymbol? GetAssignmentTargetSymbol(SemanticModel model, ExpressionSyntax target, CancellationToken cancellationToken)
     {
-        var symbolInfo = model.GetSymbolInfo(target);
+        var symbolInfo = model.GetSymbolInfo(target, cancellationToken);
         return symbolInfo.Symbol;
     }
 

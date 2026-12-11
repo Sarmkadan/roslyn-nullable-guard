@@ -158,4 +158,43 @@ public class NullCheckLocatorKindsTests
 
         Assert.Empty(sites);
     }
+
+    [Fact]
+    public void Locate_NullableIntBoxedIntoObject_ReportsNothing()
+    {
+        var source = """
+        public class C
+        {
+            void M(int? n) { object o = n; }
+        }
+        """;
+        var (tree, model) = TestCompilation.Create(source);
+        var analyzer = new NullableGuardAnalyzer();
+
+        var sites = analyzer.Locate(tree.GetRoot(), model, CancellationToken.None).ToList();
+
+        Assert.DoesNotContain(sites, s => s.Kind == NullCheckKind.NonNullableAssignment);
+    }
+
+    [Fact]
+    public void Locate_AssignmentInNullableDisableRegion_ReportsNothing()
+    {
+        var source = """
+        public class C
+        {
+            void M(string? s)
+            {
+        #nullable disable
+                string t = s;
+        #nullable restore
+            }
+        }
+        """;
+        var (tree, model) = TestCompilation.Create(source);
+        var analyzer = new NullableGuardAnalyzer();
+
+        var sites = analyzer.Locate(tree.GetRoot(), model, CancellationToken.None).ToList();
+
+        Assert.Empty(sites);
+    }
 }
