@@ -40,9 +40,6 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
 
     private const string GeneratedCodeKey = "generated_code";
 
-    private readonly ConcurrentDictionary<string, byte> _reportedConfigProblems =
-        new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
-
     /// <summary>Descriptor for <see cref="UpgradedWarningId"/>.</summary>
     public static readonly DiagnosticDescriptor UpgradedWarningRule = new DiagnosticDescriptor(
         UpgradedWarningId,
@@ -82,7 +79,11 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
     {
         context.EnableConcurrentExecution();
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.Analyze | GeneratedCodeAnalysisFlags.ReportDiagnostics);
-        context.RegisterSemanticModelAction(AnalyzeSemanticModel);
+        context.RegisterCompilationStartAction(start =>
+        {
+            var reportedConfigProblems = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+            start.RegisterSemanticModelAction(c => AnalyzeSemanticModel(c, reportedConfigProblems));
+        });
     }
 
     /// <summary>
@@ -704,7 +705,9 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
                && type.NullableAnnotation == NullableAnnotation.NotAnnotated;
     }
 
-    private void AnalyzeSemanticModel(SemanticModelAnalysisContext context)
+    private void AnalyzeSemanticModel(
+        SemanticModelAnalysisContext context,
+        ConcurrentDictionary<string, byte> reportedConfigProblems)
     {
         try
         {
@@ -713,10 +716,10 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
                 context.Options.AnalyzerConfigOptionsProvider, tree, out var configProblems);
             var root = tree.GetRoot(context.CancellationToken);
 
-            // Analyzer instances are per-compilation, so the guard only suppresses repeats within one run.
+            // The set is created per compilation (analyzer instances are reused across compilations by IDE/build-server hosts).
             foreach (var problem in configProblems)
             {
-                if (_reportedConfigProblems.TryAdd($"{tree.FilePath}|{problem}", 0))
+                if (reportedConfigProblems.TryAdd($"{tree.FilePath}|{problem}", 0))
                 {
                     context.ReportDiagnostic(Diagnostic.Create(InvalidConfigurationRule, Location.None, problem));
                 }
