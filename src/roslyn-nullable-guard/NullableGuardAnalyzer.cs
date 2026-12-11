@@ -8,6 +8,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace RoslynNullableGuard;
 
@@ -334,14 +335,16 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
                 continue;
             }
 
-            var parameter = FindParameter(method, argumentList, argument);
+            // The compiler's binding is authoritative; the syntactic mapping is only a fallback.
+            var binding = BindArgument(argument, semanticModel, cancellationToken);
+            var parameter = binding?.Parameter ?? FindParameter(method, argumentList, argument);
             if (parameter == null || parameter.RefKind is RefKind.Ref or RefKind.Out)
             {
                 continue;
             }
 
             var argumentType = semanticModel.GetTypeInfo(argument.Expression, cancellationToken).Type;
-            var targetType = GetTargetType(parameter, argumentType);
+            var targetType = GetTargetType(parameter, binding?.Kind, argumentType);
 
             // Oblivious (unannotated) parameters have a None annotation and are skipped by this check.
             if (!targetType.IsReferenceType || targetType.NullableAnnotation != NullableAnnotation.NotAnnotated)
@@ -376,6 +379,57 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
         };
 
         return symbol as IMethodSymbol;
+    }
+
+    /// <summary>
+    /// Asks the compiler which parameter an argument binds to and how. Returns <see langword="null"/> when the
+    /// compiler exposes no binding, in which case the caller falls back to syntactic mapping.
+    /// </summary>
+    /// <remarks>
+    /// Expanded <c>params</c> elements have no <see cref="IArgumentOperation"/> of their own; they are found as
+    /// elements of the <see cref="ArgumentKind.ParamArray"/> argument of the enclosing call.
+    /// </remarks>
+    private static (IParameterSymbol? Parameter, ArgumentKind Kind)? BindArgument(
+        ArgumentSyntax argument,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        if (semanticModel.GetOperation(argument, cancellationToken) is IArgumentOperation direct)
+        {
+            return (direct.Parameter, direct.ArgumentKind);
+        }
+
+        var call = argument.Parent?.Parent;
+        if (call is not (InvocationExpressionSyntax or ObjectCreationExpressionSyntax))
+        {
+            return null;
+        }
+
+        ImmutableArray<IArgumentOperation> bound = semanticModel.GetOperation(call, cancellationToken) switch
+        {
+            IInvocationOperation invocation => invocation.Arguments,
+            IObjectCreationOperation creation => creation.Arguments,
+            _ => ImmutableArray<IArgumentOperation>.Empty,
+        };
+
+        foreach (var candidate in bound)
+        {
+            if (candidate.ArgumentKind != ArgumentKind.ParamArray
+                || candidate.Value is not IArrayCreationOperation { Initializer: { } initializer })
+            {
+                continue;
+            }
+
+            foreach (var element in initializer.ElementValues)
+            {
+                if (element.Syntax == argument.Expression)
+                {
+                    return (candidate.Parameter, ArgumentKind.ParamArray);
+                }
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -418,16 +472,21 @@ public sealed class NullableGuardAnalyzer : DiagnosticAnalyzer, INullableDiagnos
     /// Returns the type an argument is checked against: the parameter type, or the element type when the
     /// argument is one of the expanded <c>params</c> elements rather than the array itself.
     /// </summary>
-    private static ITypeSymbol GetTargetType(IParameterSymbol parameter, ITypeSymbol? argumentType)
+    /// <param name="parameter">The parameter the argument binds to.</param>
+    /// <param name="argumentKind">The bound argument kind when the compiler provided one; otherwise <see langword="null"/>.</param>
+    /// <param name="argumentType">The type of the argument expression.</param>
+    private static ITypeSymbol GetTargetType(IParameterSymbol parameter, ArgumentKind? argumentKind, ITypeSymbol? argumentType)
     {
-        if (parameter.IsParams
-            && parameter.Type is IArrayTypeSymbol arrayType
-            && argumentType is not IArrayTypeSymbol)
+        if (!parameter.IsParams || parameter.Type is not IArrayTypeSymbol arrayType)
         {
-            return arrayType.ElementType;
+            return parameter.Type;
         }
 
-        return parameter.Type;
+        var expanded = argumentKind.HasValue
+            ? argumentKind.Value == ArgumentKind.ParamArray
+            : argumentType is not IArrayTypeSymbol;
+
+        return expanded ? arrayType.ElementType : parameter.Type;
     }
 
     /// <summary>
